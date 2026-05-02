@@ -1,0 +1,15 @@
+{
+  "name": "pywebview-devtools-mcp-repo",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/mcp-server"],
+  "scripts": {
+    "build": "npm --workspace pywebview-devtools-mcp run build",
+    "typecheck": "npm --workspace pywebview-devtools-mcp run typecheck",
+    "test": "npm --workspace pywebview-devtools-mcp test"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^6.0.2"
+  }
+}

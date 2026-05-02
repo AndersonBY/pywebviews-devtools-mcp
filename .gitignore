@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+.venv/
+
+# Build and package output
+build/
+dist/
+*.egg-info/
+*.tgz
+*.whl
+*.tar.gz
+*.tsbuildinfo
+
+# Caches and temporary files
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.npm-cache/
+.tmp/
+*.pyc
+*.pyo
+*.log
+
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Local editor settings
+.vscode/
+.idea/
+
+# Local reference checkouts
+ref/

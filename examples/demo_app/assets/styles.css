@@ -1,0 +1,27 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #f6f7f9;
+  color: #1f2328;
+}
+
+main {
+  max-width: 720px;
+  margin: 48px auto;
+  padding: 24px;
+}
+
+button,
+input {
+  font: inherit;
+  padding: 8px 10px;
+  margin: 6px 4px 6px 0;
+}
+
+pre {
+  min-height: 120px;
+  padding: 12px;
+  background: #111827;
+  color: #f9fafb;
+  overflow: auto;
+}
