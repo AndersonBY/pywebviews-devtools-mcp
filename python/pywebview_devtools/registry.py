@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import inspect
+import logging
 import traceback
-from typing import Any, Callable, Protocol
+from typing import Literal, Protocol, TypedDict
 
+logger = logging.getLogger(__name__)
 
 WINDOW_METHODS: dict[str, tuple[str, ...]] = {
     "show": (),
@@ -25,21 +28,65 @@ WINDOW_METHODS: dict[str, tuple[str, ...]] = {
 }
 
 
-@dataclass
-class WindowRecord:
-    window: Any
-    js_api: Any | None = None
-    options: dict[str, Any] = field(default_factory=dict)
-    exposed_functions: dict[str, NamedCallable] = field(default_factory=dict)
+class _ErrorPayloadRequired(TypedDict):
+    name: str
+    message: str
+
+
+class ErrorPayload(_ErrorPayloadRequired, total=False):
+    stack: str
+
+
+class SelectWindowOk(TypedDict):
+    ok: Literal[True]
+    windowId: str
+
+
+class ActionOk(TypedDict):
+    ok: Literal[True]
+    result: object
+
+
+class ActionError(TypedDict):
+    ok: Literal[False]
+    error: ErrorPayload
+
+
+class WindowSummary(TypedDict):
+    windowId: str
+    title: object
+    url: str | None
+    width: object
+    height: object
+    x: object
+    y: object
+    selected: bool
+
+
+class ExposedApiInfo(TypedDict):
+    name: str
+    params: list[str]
+
+
+class WindowState(WindowSummary):
+    exposedApis: list[ExposedApiInfo]
 
 
 class NamedCallable(Protocol):
     __name__: str
 
-    def __call__(self, *args: Any, **kwargs: Any) -> Any: ...
+    def __call__(self, *args: object, **kwargs: object) -> object: ...
 
 
-def _error(exc: BaseException) -> dict[str, Any]:
+@dataclass
+class WindowRecord:
+    window: object
+    js_api: object | None = None
+    options: dict[str, object] = field(default_factory=dict)
+    exposed_functions: dict[str, NamedCallable] = field(default_factory=dict)
+
+
+def _error(exc: BaseException) -> ErrorPayload:
     return {
         "name": exc.__class__.__name__,
         "message": str(exc),
@@ -47,7 +94,7 @@ def _error(exc: BaseException) -> dict[str, Any]:
     }
 
 
-def _callable_params(func: Callable[..., Any]) -> list[str]:
+def _callable_params(func: Callable[..., object]) -> list[str]:
     signature = inspect.signature(func)
     return [
         name
@@ -65,21 +112,21 @@ class DevtoolsRegistry:
 
     def register_window(
         self,
-        window: Any,
-        js_api: Any | None = None,
-        options: dict[str, Any] | None = None,
+        window: object,
+        js_api: object | None = None,
+        options: dict[str, object] | None = None,
     ) -> str:
         window_id = str(getattr(window, "uid", f"window-{len(self._windows) + 1}"))
         self._windows[window_id] = WindowRecord(
             window=window,
             js_api=js_api,
-            options=options or {},
+            options=dict(options) if options else {},
         )
         if self._selected_window_id is None:
             self._selected_window_id = window_id
         return window_id
 
-    def register_exposed_functions(self, window: Any, functions: tuple[NamedCallable, ...]) -> None:
+    def register_exposed_functions(self, window: object, functions: tuple[NamedCallable, ...]) -> None:
         window_id = str(getattr(window, "uid", self._selected_window_id or ""))
         record = self._windows[window_id]
         for func in functions:
@@ -88,7 +135,7 @@ class DevtoolsRegistry:
     def selected_window_id(self) -> str | None:
         return self._selected_window_id
 
-    def select_window(self, window_id: str) -> dict[str, Any]:
+    def select_window(self, window_id: str) -> SelectWindowOk | ActionError:
         if window_id not in self._windows:
             return {"ok": False, "error": {"name": "KeyError", "message": f"Unknown window {window_id}"}}
         self._selected_window_id = window_id
@@ -106,23 +153,28 @@ class DevtoolsRegistry:
             raise KeyError("No pywebview window is registered")
         return resolved
 
-    def list_windows(self) -> list[dict[str, Any]]:
+    def list_windows(self) -> list[WindowSummary]:
         return [self._window_summary(window_id, record) for window_id, record in self._windows.items()]
 
-    def get_window_state(self, window_id: str | None = None) -> dict[str, Any]:
+    def get_window_state(self, window_id: str | None = None) -> WindowState:
         resolved = self._resolve_window_id(window_id)
         record = self._windows[resolved]
-        return self._window_summary(resolved, record) | {
+        summary = self._window_summary(resolved, record)
+        return {
+            **summary,
             "exposedApis": self.list_exposed_apis(resolved),
         }
 
-    def _window_summary(self, window_id: str, record: WindowRecord) -> dict[str, Any]:
+    def _window_summary(self, window_id: str, record: WindowRecord) -> WindowSummary:
         window = record.window
-        url = None
-        if hasattr(window, "get_current_url"):
+        url: str | None = None
+        get_url = getattr(window, "get_current_url", None)
+        if callable(get_url):
             try:
-                url = window.get_current_url()
-            except Exception:
+                raw_url = get_url()
+                url = str(raw_url) if raw_url is not None else None
+            except (RuntimeError, AttributeError, OSError, ValueError, TypeError) as exc:
+                logger.warning("Failed to read current URL for window %s: %s", window_id, exc)
                 url = None
         return {
             "windowId": window_id,
@@ -135,25 +187,30 @@ class DevtoolsRegistry:
             "selected": window_id == self._selected_window_id,
         }
 
-    def call_window_method(self, window_id: str | None, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def call_window_method(
+        self,
+        window_id: str | None,
+        method: str,
+        params: Mapping[str, object],
+    ) -> ActionOk | ActionError:
         if method not in WINDOW_METHODS:
             return {"ok": False, "error": {"name": "ValueError", "message": f"Window method {method} is not allowed"}}
         try:
             record = self._record(window_id)
             args = [params[name] for name in WINDOW_METHODS[method]]
-            result = getattr(record.window, method)(*args)
+            target = getattr(record.window, method)
+            result = target(*args)
             return {"ok": True, "result": result}
-        except Exception as exc:
+        except (KeyError, AttributeError, TypeError, ValueError, RuntimeError, OSError) as exc:
             return {"ok": False, "error": _error(exc)}
 
-    def _api_functions(self, record: WindowRecord) -> dict[str, Callable[..., Any]]:
-        functions: dict[str, Callable[..., Any]] = {}
+    def _api_functions(self, record: WindowRecord) -> dict[str, Callable[..., object]]:
+        functions: dict[str, Callable[..., object]] = {}
         if record.js_api is not None:
             for cls in reversed(record.js_api.__class__.mro()):
                 if cls is object:
                     continue
-                names = cls.__dict__
-                for name in names:
+                for name in cls.__dict__:
                     if name.startswith("_"):
                         continue
                     value = getattr(record.js_api, name)
@@ -162,19 +219,24 @@ class DevtoolsRegistry:
         functions.update(record.exposed_functions)
         return functions
 
-    def list_exposed_apis(self, window_id: str | None = None) -> list[dict[str, Any]]:
+    def list_exposed_apis(self, window_id: str | None = None) -> list[ExposedApiInfo]:
         record = self._record(window_id)
         return [
             {"name": name, "params": _callable_params(func)}
             for name, func in self._api_functions(record).items()
         ]
 
-    def call_exposed_api(self, window_id: str | None, name: str, args: list[Any]) -> dict[str, Any]:
+    def call_exposed_api(
+        self,
+        window_id: str | None,
+        name: str,
+        args: Sequence[object],
+    ) -> ActionOk | ActionError:
         try:
             record = self._record(window_id)
             functions = self._api_functions(record)
             if name not in functions:
                 raise KeyError(f"Unknown exposed API {name}")
             return {"ok": True, "result": functions[name](*args)}
-        except Exception as exc:
+        except (KeyError, AttributeError, TypeError, ValueError, RuntimeError, OSError, LookupError, ArithmeticError) as exc:
             return {"ok": False, "error": _error(exc)}
